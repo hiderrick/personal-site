@@ -22,15 +22,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js'
 import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js'
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js'
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import Stats from 'stats-gl'
-import * as easings from 'eases-jsnext'
-
+import { quadInOut } from 'eases-jsnext'
 
 // ─── Params ─────────────────────────────────────────────────────────────────
 const params = {
   fov: 50,
-  cameraEase: 'quadInOut',
   cameraTransitionDuration: 1.25,
   sunColor: '#fff5e6',
   sunIntensity: 2.2,
@@ -182,21 +178,6 @@ function applyQualityTier() {
 
   console.log(`[perf] quality tier: ${qualityTier}`)
 }
-
-// ─── Debug ──────────────────────────────────────────────────────────────────
-const debugOverlay = document.createElement('div')
-debugOverlay.style.cssText = 'position:fixed;inset:0;z-index:1;display:none;'
-document.body.appendChild(debugOverlay)
-
-const controls = new OrbitControls(camera, debugOverlay)
-controls.enableDamping = true
-controls.target.set(0, 1, 0)
-controls.maxPolarAngle = Math.PI * 0.55
-controls.enabled = params.debug
-
-const stats = new Stats({ trackGPU: false, trackCPT: false })
-document.body.appendChild(stats.dom)
-stats.init(renderer)
 
 // ─── Lighting ───────────────────────────────────────────────────────────────
 const sunLight = new THREE.DirectionalLight(params.sunColor, params.sunIntensity)
@@ -764,10 +745,6 @@ const camPosTo = new THREE.Vector3()
 const camTargetFrom = new THREE.Vector3()
 const camTargetTo = new THREE.Vector3()
 
-function ease(t) {
-  return (easings[params.cameraEase] || easings.cubicInOut)(t)
-}
-
 function updateCameraProgress() {
   const viewportCenter = window.scrollY + innerHeight / 2
 
@@ -800,13 +777,41 @@ function onScroll() {
 window.addEventListener('scroll', onScroll, { passive: true })
 
 // ─── Debug ──────────────────────────────────────────────────────────────────
-function setDebug(enabled) {
-  params.debug = enabled
-  controls.enabled = enabled
-  stats.dom.style.display = enabled ? '' : 'none'
-  debugOverlay.style.display = enabled ? 'block' : 'none'
+// Orbit controls and stats are only downloaded the first time debug mode is opened.
+let debugTools = null
+
+async function loadDebugTools() {
+  const [{ OrbitControls }, { default: Stats }] = await Promise.all([
+    import('three/examples/jsm/controls/OrbitControls.js'),
+    import('stats-gl'),
+  ])
+
+  const overlay = document.createElement('div')
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:1;'
+  document.body.appendChild(overlay)
+
+  const controls = new OrbitControls(camera, overlay)
+  controls.enableDamping = true
+  controls.target.set(0, 1, 0)
+  controls.maxPolarAngle = Math.PI * 0.55
+
+  const stats = new Stats({ trackGPU: false, trackCPT: false })
+  document.body.appendChild(stats.dom)
+  await stats.init(renderer)
+
+  return { overlay, controls, stats }
 }
-setDebug(params.debug)
+
+let debugToolsPromise = null
+async function setDebug(enabled) {
+  params.debug = enabled
+  debugTools = await (debugToolsPromise ??= loadDebugTools())
+  // Read params.debug, not enabled: it may have been toggled again while loading.
+  const display = params.debug ? 'block' : 'none'
+  debugTools.overlay.style.display = display
+  debugTools.stats.dom.style.display = display
+}
+if (params.debug) setDebug(true)
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'p' || e.key === 'P') setDebug(!params.debug)
@@ -851,13 +856,13 @@ async function animate() {
     }
   }
 
-  controls.update()
-
   // Smooth camera transitions
-  if (!params.debug) {
+  if (params.debug) {
+    debugTools?.controls.update()
+  } else {
     if (camTransitionProgress < 1) {
       camTransitionProgress = Math.min((performance.now() / 1000 - camTransitionStart) / params.cameraTransitionDuration, 1)
-      const e = ease(camTransitionProgress)
+      const e = quadInOut(camTransitionProgress)
       camPos.lerpVectors(camPosFrom, camPosTo, e)
       camTarget.lerpVectors(camTargetFrom, camTargetTo, e)
     } else {
@@ -909,6 +914,6 @@ async function animate() {
 
   renderPipeline.render()
   markSceneReady()
-  stats.update()
+  if (params.debug) debugTools?.stats.update()
 }
 renderer.setAnimationLoop(animate)
