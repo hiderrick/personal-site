@@ -17,13 +17,11 @@ import {
   sample,
   metalness,
   roughness,
-  convertToTexture,
 } from 'three/tsl'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js'
 import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js'
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js'
-import { gaussianBlur } from 'three/examples/jsm/tsl/display/GaussianBlurNode.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import Stats from 'stats-gl'
 import * as easings from 'eases-jsnext'
@@ -34,7 +32,6 @@ const params = {
   fov: 50,
   cameraEase: 'quadInOut',
   cameraTransitionDuration: 1.25,
-  blur: 0,
   sunColor: '#fff5e6',
   sunIntensity: 2.2,
   ambientColor: '#b8d4f0',
@@ -151,10 +148,6 @@ const compositeGiAoSsr = vec4(
 )
 const traaGiAoSsr = traa(compositeGiAoSsr, scenePassDepth, scenePassVelocity, camera)
 
-const blurDirectionU = uniform(params.blur * 10)
-const blurPass = gaussianBlur(traaGiAoSsr, blurDirectionU, 10)
-blurPass.textureNode = convertToTexture(traaGiAoSsr)
-
 // ─── Quality Tiers ──────────────────────────────────────────────────────────
 // Medium: AO only (no GI), reduced SSR
 const compositeMedium = vec4(
@@ -162,8 +155,6 @@ const compositeMedium = vec4(
   scenePassColor.a,
 )
 const traaMedium = traa(compositeMedium, scenePassDepth, scenePassVelocity, camera)
-const blurPassMedium = gaussianBlur(traaMedium, blurDirectionU, 10)
-blurPassMedium.textureNode = convertToTexture(traaMedium)
 
 // Low: raw scene output, no post-processing
 const compositeLow = vec4(scenePassColor.rgb, scenePassColor.a)
@@ -174,25 +165,8 @@ let qualityDetected = false
 let fpsAccum = 0
 const DETECTION_FRAMES = 120
 
-// Per-tier output nodes (blur on / blur off)
-const tierOutputs = {
-  high:   { blur: blurPass,       noblur: traaGiAoSsr },
-  medium: { blur: blurPassMedium, noblur: traaMedium },
-  low:    { blur: compositeLow,   noblur: compositeLow },
-}
-
-// Start with blur bypassed (blur is 0)
-let blurActive = params.blur > 0
-renderPipeline.outputNode = blurActive ? tierOutputs.high.blur : tierOutputs.high.noblur
-renderPipeline.needsUpdate = true
-
-function setBlurActive(active) {
-  if (active === blurActive) return
-  blurActive = active
-  const out = tierOutputs[qualityTier]
-  renderPipeline.outputNode = active ? out.blur : out.noblur
-  renderPipeline.needsUpdate = true
-}
+const tierOutputs = { high: traaGiAoSsr, medium: traaMedium, low: compositeLow }
+renderPipeline.outputNode = tierOutputs[qualityTier]
 
 function applyQualityTier() {
   // SSGI always computes GI and AO together, so the sample count is what makes it cheaper.
@@ -203,8 +177,7 @@ function applyQualityTier() {
   }
 
   // Swap render pipeline output. Passes the new output doesn't reference stop rendering.
-  const out = tierOutputs[qualityTier]
-  renderPipeline.outputNode = blurActive ? out.blur : out.noblur
+  renderPipeline.outputNode = tierOutputs[qualityTier]
   renderPipeline.needsUpdate = true
 
   console.log(`[perf] quality tier: ${qualityTier}`)
@@ -818,21 +791,11 @@ function updateCameraProgress() {
   }
 }
 
-// Blur transition
-let blurFrom = 0, blurTo = 0, blurTransitionStart = 0, blurTransitionProgress = 1
-
-function updateBlurTarget(tb) {
-  if (tb === blurTo) return
-  blurFrom = params.blur
-  blurTo = tb
-  blurTransitionStart = performance.now() / 1000
-  blurTransitionProgress = 0
-}
-
 function onScroll() {
   updateCameraProgress()
-  const vc = window.scrollY + innerHeight / 2
-  updateBlurTarget(vc >= finaleTop ? 0.08 : 0)
+  // Blurred in CSS: swapping a blur into the render pipeline recompiles every pass mid-scroll.
+  const inFinale = window.scrollY + innerHeight / 2 >= finaleTop
+  renderer.domElement.classList.toggle('scene-canvas--blurred', inFinale && qualityTier !== 'low')
 }
 window.addEventListener('scroll', onScroll, { passive: true })
 
@@ -912,16 +875,6 @@ async function animate() {
     const swayY = Math.cos(t * 0.25) * 0.06
     camera.position.set(camPos.x + swayX, camPos.y + swayY, camPos.z)
     camera.lookAt(camTarget.x, camTarget.y, camTarget.z)
-  }
-
-  // Blur transition
-  if (blurTransitionProgress < 1) {
-    blurTransitionProgress = Math.min((performance.now() / 1000 - blurTransitionStart) / 0.3, 1)
-    const e = easings.quadOut(blurTransitionProgress)
-    params.blur = blurFrom + (blurTo - blurFrom) * e
-    blurDirectionU.value = params.blur * 10
-    // Toggle blur pass on/off
-    setBlurActive(params.blur > 0.001)
   }
 
   // Bouncing objects

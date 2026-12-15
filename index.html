@@ -52,6 +52,13 @@
       height: 100vh;
       height: 100lvh;
       z-index: -1;
+      transition: filter 0.3s ease-out, transform 0.3s ease-out;
+    }
+
+    /* Slight overscan keeps the blur's transparent edges outside the viewport. */
+    .scene-canvas--blurred {
+      filter: blur(6px);
+      transform: scale(1.03);
     }
 
     a:focus-visible,
@@ -293,6 +300,7 @@
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
 
+      .scene-canvas,
       .scroll-cue { transition: none; }
 
       body.scene-ready .scroll-cue--intro svg { animation: none; }
