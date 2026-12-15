@@ -133,7 +133,10 @@ const ao = giPass.a
 
 // ─── SSR ─────────────────────────────────────────────────────────────────────
 const ssrPass = ssr(scenePassColor, scenePassDepth, sceneNormal, scenePassMetalRough.r, scenePassMetalRough.g)
-ssrPass.quality.value = 0.4
+// Ray marching dominates the frame, so trace at half resolution. Quality is the step density
+// per traced pixel; raise it together with any further drop in resolution.
+ssrPass.resolutionScale = 0.5
+ssrPass.quality.value = 0.6
 ssrPass.blurQuality.value = 1
 ssrPass.maxDistance.value = 60
 ssrPass.opacity.value = 1
