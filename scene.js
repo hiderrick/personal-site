@@ -17,24 +17,17 @@ import {
   sample,
   metalness,
   roughness,
-  convertToTexture,
 } from 'three/tsl'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js'
 import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js'
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js'
-import { gaussianBlur } from 'three/examples/jsm/tsl/display/GaussianBlurNode.js'
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import Stats from 'stats-gl'
-import * as easings from 'eases-jsnext'
-
+import { quadInOut } from 'eases-jsnext'
 
 // ─── Params ─────────────────────────────────────────────────────────────────
 const params = {
   fov: 50,
-  cameraEase: 'quadInOut',
   cameraTransitionDuration: 1.25,
-  blur: 0,
   sunColor: '#fff5e6',
   sunIntensity: 2.2,
   ambientColor: '#b8d4f0',
@@ -125,20 +118,20 @@ giPass.giIntensity.value = 16
 giPass.useLinearThickness.value = false
 giPass.useScreenSpaceSampling.value = true
 giPass.useTemporalFiltering = true
-giPass.giEnabled = true
-giPass.aoEnabled = true
 
 const gi = giPass.rgb
 const ao = giPass.a
 
 // ─── SSR ─────────────────────────────────────────────────────────────────────
 const ssrPass = ssr(scenePassColor, scenePassDepth, sceneNormal, scenePassMetalRough.r, scenePassMetalRough.g)
-ssrPass.quality.value = 0.4
+// Ray marching dominates the frame, so trace at half resolution. Quality is the step density
+// per traced pixel; raise it together with any further drop in resolution.
+ssrPass.resolutionScale = 0.5
+ssrPass.quality.value = 0.6
 ssrPass.blurQuality.value = 1
 ssrPass.maxDistance.value = 60
 ssrPass.opacity.value = 1
 ssrPass.thickness.value = 0.03
-ssrPass.enabled = true
 
 const ssrMasked = mix(skyTopColorU.mul(scenePassMetalRough.r), ssrPass.rgb, ssrPass.a)
 
@@ -151,10 +144,6 @@ const compositeGiAoSsr = vec4(
 )
 const traaGiAoSsr = traa(compositeGiAoSsr, scenePassDepth, scenePassVelocity, camera)
 
-const blurDirectionU = uniform(params.blur * 10)
-const blurPass = gaussianBlur(traaGiAoSsr, blurDirectionU, 10)
-blurPass.textureNode = convertToTexture(traaGiAoSsr)
-
 // ─── Quality Tiers ──────────────────────────────────────────────────────────
 // Medium: AO only (no GI), reduced SSR
 const compositeMedium = vec4(
@@ -162,8 +151,6 @@ const compositeMedium = vec4(
   scenePassColor.a,
 )
 const traaMedium = traa(compositeMedium, scenePassDepth, scenePassVelocity, camera)
-const blurPassMedium = gaussianBlur(traaMedium, blurDirectionU, 10)
-blurPassMedium.textureNode = convertToTexture(traaMedium)
 
 // Low: raw scene output, no post-processing
 const compositeLow = vec4(scenePassColor.rgb, scenePassColor.a)
@@ -174,75 +161,23 @@ let qualityDetected = false
 let fpsAccum = 0
 const DETECTION_FRAMES = 120
 
-// Per-tier output nodes (blur on / blur off)
-const tierOutputs = {
-  high:   { blur: blurPass,       noblur: traaGiAoSsr },
-  medium: { blur: blurPassMedium, noblur: traaMedium },
-  low:    { blur: compositeLow,   noblur: compositeLow },
-}
-
-// Start with blur bypassed (blur is 0)
-let blurActive = params.blur > 0
-renderPipeline.outputNode = blurActive ? tierOutputs.high.blur : tierOutputs.high.noblur
-renderPipeline.needsUpdate = true
-
-function setBlurActive(active) {
-  if (active === blurActive) return
-  blurActive = active
-  const out = tierOutputs[qualityTier]
-  renderPipeline.outputNode = active ? out.blur : out.noblur
-  renderPipeline.needsUpdate = true
-}
+const tierOutputs = { high: traaGiAoSsr, medium: traaMedium, low: compositeLow }
+renderPipeline.outputNode = tierOutputs[qualityTier]
 
 function applyQualityTier() {
-  // Post-processing
+  // SSGI always computes GI and AO together, so the sample count is what makes it cheaper.
   if (qualityTier === 'medium') {
-    giPass.giEnabled = false
-    ssrPass.quality.value = 0.2
+    giPass.sliceCount.value = 1
+    ssrPass.quality.value = 0.4
     ssrPass.maxDistance.value = 30
-  } else if (qualityTier === 'low') {
-    giPass.giEnabled = false
-    giPass.aoEnabled = false
-    ssrPass.enabled = false
   }
 
-  // Shadow quality
-  if (qualityTier === 'medium') {
-    sunLight.shadow.mapSize.set(512, 512)
-    sunLight.shadow.blurSamples = 8
-    sunLight.shadow.radius = 4
-    sunLight.shadow.map?.dispose()
-    sunLight.shadow.map = null
-  } else if (qualityTier === 'low') {
-    sunLight.shadow.mapSize.set(512, 512)
-    sunLight.shadow.blurSamples = 4
-    sunLight.shadow.radius = 2
-    sunLight.shadow.map?.dispose()
-    sunLight.shadow.map = null
-  }
-
-  // Swap render pipeline output
-  const out = tierOutputs[qualityTier]
-  renderPipeline.outputNode = blurActive ? out.blur : out.noblur
+  // Swap render pipeline output. Passes the new output doesn't reference stop rendering.
+  renderPipeline.outputNode = tierOutputs[qualityTier]
   renderPipeline.needsUpdate = true
 
   console.log(`[perf] quality tier: ${qualityTier}`)
 }
-
-// ─── Debug ──────────────────────────────────────────────────────────────────
-const debugOverlay = document.createElement('div')
-debugOverlay.style.cssText = 'position:fixed;inset:0;z-index:1;display:none;'
-document.body.appendChild(debugOverlay)
-
-const controls = new OrbitControls(camera, debugOverlay)
-controls.enableDamping = true
-controls.target.set(0, 1, 0)
-controls.maxPolarAngle = Math.PI * 0.55
-controls.enabled = params.debug
-
-const stats = new Stats({ trackGPU: false, trackCPT: false })
-document.body.appendChild(stats.dom)
-stats.init(renderer)
 
 // ─── Lighting ───────────────────────────────────────────────────────────────
 const sunLight = new THREE.DirectionalLight(params.sunColor, params.sunIntensity)
@@ -259,6 +194,10 @@ sunLight.shadow.radius = params.shadowRadius
 sunLight.shadow.blurSamples = params.shadowBlurSamples
 sunLight.shadow.bias = params.shadowBias
 sunLight.shadow.normalBias = params.shadowNormalBias
+// The sun and everything in the shadow pass are static (animated meshes neither cast nor
+// receive), so render the map once. Set needsUpdate again if either ever changes.
+sunLight.shadow.autoUpdate = false
+sunLight.shadow.needsUpdate = true
 scene.add(sunLight)
 
 const ambientLight = new THREE.AmbientLight(params.ambientColor, params.ambientIntensity)
@@ -806,10 +745,6 @@ const camPosTo = new THREE.Vector3()
 const camTargetFrom = new THREE.Vector3()
 const camTargetTo = new THREE.Vector3()
 
-function ease(t) {
-  return (easings[params.cameraEase] || easings.cubicInOut)(t)
-}
-
 function updateCameraProgress() {
   const viewportCenter = window.scrollY + innerHeight / 2
 
@@ -833,32 +768,50 @@ function updateCameraProgress() {
   }
 }
 
-// Blur transition
-let blurFrom = 0, blurTo = 0, blurTransitionStart = 0, blurTransitionProgress = 1
-
-function updateBlurTarget(tb) {
-  if (tb === blurTo) return
-  blurFrom = params.blur
-  blurTo = tb
-  blurTransitionStart = performance.now() / 1000
-  blurTransitionProgress = 0
-}
-
 function onScroll() {
   updateCameraProgress()
-  const vc = window.scrollY + innerHeight / 2
-  updateBlurTarget(vc >= finaleTop ? 0.08 : 0)
+  // Blurred in CSS: swapping a blur into the render pipeline recompiles every pass mid-scroll.
+  const inFinale = window.scrollY + innerHeight / 2 >= finaleTop
+  renderer.domElement.classList.toggle('scene-canvas--blurred', inFinale && qualityTier !== 'low')
 }
 window.addEventListener('scroll', onScroll, { passive: true })
 
 // ─── Debug ──────────────────────────────────────────────────────────────────
-function setDebug(enabled) {
-  params.debug = enabled
-  controls.enabled = enabled
-  stats.dom.style.display = enabled ? '' : 'none'
-  debugOverlay.style.display = enabled ? 'block' : 'none'
+// Orbit controls and stats are only downloaded the first time debug mode is opened.
+let debugTools = null
+
+async function loadDebugTools() {
+  const [{ OrbitControls }, { default: Stats }] = await Promise.all([
+    import('three/examples/jsm/controls/OrbitControls.js'),
+    import('stats-gl'),
+  ])
+
+  const overlay = document.createElement('div')
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:1;'
+  document.body.appendChild(overlay)
+
+  const controls = new OrbitControls(camera, overlay)
+  controls.enableDamping = true
+  controls.target.set(0, 1, 0)
+  controls.maxPolarAngle = Math.PI * 0.55
+
+  const stats = new Stats({ trackGPU: false, trackCPT: false })
+  document.body.appendChild(stats.dom)
+  await stats.init(renderer)
+
+  return { overlay, controls, stats }
 }
-setDebug(params.debug)
+
+let debugToolsPromise = null
+async function setDebug(enabled) {
+  params.debug = enabled
+  debugTools = await (debugToolsPromise ??= loadDebugTools())
+  // Read params.debug, not enabled: it may have been toggled again while loading.
+  const display = params.debug ? 'block' : 'none'
+  debugTools.overlay.style.display = display
+  debugTools.stats.dom.style.display = display
+}
+if (params.debug) setDebug(true)
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'p' || e.key === 'P') setDebug(!params.debug)
@@ -903,13 +856,13 @@ async function animate() {
     }
   }
 
-  controls.update()
-
   // Smooth camera transitions
-  if (!params.debug) {
+  if (params.debug) {
+    debugTools?.controls.update()
+  } else {
     if (camTransitionProgress < 1) {
       camTransitionProgress = Math.min((performance.now() / 1000 - camTransitionStart) / params.cameraTransitionDuration, 1)
-      const e = ease(camTransitionProgress)
+      const e = quadInOut(camTransitionProgress)
       camPos.lerpVectors(camPosFrom, camPosTo, e)
       camTarget.lerpVectors(camTargetFrom, camTargetTo, e)
     } else {
@@ -927,16 +880,6 @@ async function animate() {
     const swayY = Math.cos(t * 0.25) * 0.06
     camera.position.set(camPos.x + swayX, camPos.y + swayY, camPos.z)
     camera.lookAt(camTarget.x, camTarget.y, camTarget.z)
-  }
-
-  // Blur transition
-  if (blurTransitionProgress < 1) {
-    blurTransitionProgress = Math.min((performance.now() / 1000 - blurTransitionStart) / 0.3, 1)
-    const e = easings.quadOut(blurTransitionProgress)
-    params.blur = blurFrom + (blurTo - blurFrom) * e
-    blurDirectionU.value = params.blur * 10
-    // Toggle blur pass on/off
-    setBlurActive(params.blur > 0.001)
   }
 
   // Bouncing objects
@@ -971,6 +914,6 @@ async function animate() {
 
   renderPipeline.render()
   markSceneReady()
-  stats.update()
+  if (params.debug) debugTools?.stats.update()
 }
 renderer.setAnimationLoop(animate)
