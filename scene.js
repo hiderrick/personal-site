@@ -125,8 +125,6 @@ giPass.giIntensity.value = 16
 giPass.useLinearThickness.value = false
 giPass.useScreenSpaceSampling.value = true
 giPass.useTemporalFiltering = true
-giPass.giEnabled = true
-giPass.aoEnabled = true
 
 const gi = giPass.rgb
 const ao = giPass.a
@@ -141,7 +139,6 @@ ssrPass.blurQuality.value = 1
 ssrPass.maxDistance.value = 60
 ssrPass.opacity.value = 1
 ssrPass.thickness.value = 0.03
-ssrPass.enabled = true
 
 const ssrMasked = mix(skyTopColorU.mul(scenePassMetalRough.r), ssrPass.rgb, ssrPass.a)
 
@@ -198,18 +195,14 @@ function setBlurActive(active) {
 }
 
 function applyQualityTier() {
-  // Post-processing
+  // SSGI always computes GI and AO together, so the sample count is what makes it cheaper.
   if (qualityTier === 'medium') {
-    giPass.giEnabled = false
-    ssrPass.quality.value = 0.2
+    giPass.sliceCount.value = 1
+    ssrPass.quality.value = 0.4
     ssrPass.maxDistance.value = 30
-  } else if (qualityTier === 'low') {
-    giPass.giEnabled = false
-    giPass.aoEnabled = false
-    ssrPass.enabled = false
   }
 
-  // Swap render pipeline output
+  // Swap render pipeline output. Passes the new output doesn't reference stop rendering.
   const out = tierOutputs[qualityTier]
   renderPipeline.outputNode = blurActive ? out.blur : out.noblur
   renderPipeline.needsUpdate = true
