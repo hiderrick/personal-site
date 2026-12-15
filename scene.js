@@ -206,21 +206,6 @@ function applyQualityTier() {
     ssrPass.enabled = false
   }
 
-  // Shadow quality
-  if (qualityTier === 'medium') {
-    sunLight.shadow.mapSize.set(512, 512)
-    sunLight.shadow.blurSamples = 8
-    sunLight.shadow.radius = 4
-    sunLight.shadow.map?.dispose()
-    sunLight.shadow.map = null
-  } else if (qualityTier === 'low') {
-    sunLight.shadow.mapSize.set(512, 512)
-    sunLight.shadow.blurSamples = 4
-    sunLight.shadow.radius = 2
-    sunLight.shadow.map?.dispose()
-    sunLight.shadow.map = null
-  }
-
   // Swap render pipeline output
   const out = tierOutputs[qualityTier]
   renderPipeline.outputNode = blurActive ? out.blur : out.noblur
@@ -259,6 +244,10 @@ sunLight.shadow.radius = params.shadowRadius
 sunLight.shadow.blurSamples = params.shadowBlurSamples
 sunLight.shadow.bias = params.shadowBias
 sunLight.shadow.normalBias = params.shadowNormalBias
+// The sun and everything in the shadow pass are static (animated meshes neither cast nor
+// receive), so render the map once. Set needsUpdate again if either ever changes.
+sunLight.shadow.autoUpdate = false
+sunLight.shadow.needsUpdate = true
 scene.add(sunLight)
 
 const ambientLight = new THREE.AmbientLight(params.ambientColor, params.ambientIntensity)
